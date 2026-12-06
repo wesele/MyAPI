@@ -37,6 +37,7 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/shared/survey",
 	"PUT /api/shared/survey",
 	"GET /api/shared/survey/results",
+	"GET /api/shared/extension/latest",
 
 	// Anonymous account entry points.
 	"GET /api/verification",

@@ -72,6 +72,11 @@ const BILLING_SECTIONS = [
             enable_free_model_pre_consume:
               settings['quota_setting.enable_free_model_pre_consume'],
           },
+          shared_trial_setting: {
+            amount_cny: settings['shared_trial_setting.amount_cny'],
+            refill_interval_days:
+              settings['shared_trial_setting.refill_interval_days'],
+          },
         }}
         complianceConfirmed={
           (settings['payment_setting.compliance_confirmed'] ?? false) &&

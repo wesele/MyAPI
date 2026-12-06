@@ -157,3 +157,17 @@ test('sorts a plugin model by the token price its ordinary requests pay', () => 
     'expr-task',
   ])
 })
+
+test('sorts models by name ascending and descending', () => {
+  const named = [
+    pricingModel('claude-4', {}),
+    pricingModel('alpha-1', {}),
+    pricingModel('gpt-5', {}),
+  ]
+  expect(sortModels(named, SORT_OPTIONS.NAME).map((m) => m.model_name)).toEqual(
+    ['alpha-1', 'claude-4', 'gpt-5']
+  )
+  expect(
+    sortModels(named, SORT_OPTIONS.NAME_DESC).map((m) => m.model_name)
+  ).toEqual(['gpt-5', 'claude-4', 'alpha-1'])
+})

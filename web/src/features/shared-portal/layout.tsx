@@ -56,7 +56,7 @@ export function SharedPortalLayout(props: {
         </div>
       </header>
       <main
-        className={`mx-auto w-full px-4 pt-4 pb-10 sm:px-6 sm:pt-5 sm:pb-12 ${props.wide ? 'max-w-6xl' : 'max-w-2xl'}`}
+        className={`mx-auto w-full px-4 pt-4 pb-5 sm:px-6 sm:pt-5 sm:pb-6 ${props.wide ? 'max-w-6xl' : 'max-w-2xl'}`}
       >
         {props.children}
       </main>

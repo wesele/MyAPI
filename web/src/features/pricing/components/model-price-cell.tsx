@@ -20,6 +20,7 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { getCurrencyLabel } from '@/lib/currency'
+import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { DEFAULT_TOKEN_UNIT } from '../constants'
@@ -49,6 +50,7 @@ export function ModelPriceCell(props: {
   model: PricingModel
   options?: ModelPriceCellOptions
   showExpression?: boolean
+  compact?: boolean
 }) {
   const { t, i18n } = useTranslation()
   const model = useMemo(() => withBasePricing(props.model), [props.model])
@@ -101,11 +103,16 @@ export function ModelPriceCell(props: {
     unit: tokenUnitLabel,
   })
 
+  const statusTextClass = cn(
+    'text-muted-foreground',
+    props.compact ? 'text-xs' : 'text-sm'
+  )
+
   if (dynamic) {
     if (dynamic.isSpecialExpression) {
       return (
         <span className='block max-w-full min-w-0'>
-          <span className='text-muted-foreground block truncate text-sm'>
+          <span className={cn(statusTextClass, 'block truncate')}>
             {t('Special billing expression')}
           </span>
           {providerCaption && (
@@ -149,7 +156,7 @@ export function ModelPriceCell(props: {
       })
     if (metrics.length === 0) {
       return (
-        <span className='text-muted-foreground text-sm'>
+        <span className={statusTextClass}>
           {dynamic.hasUnconfiguredProviders
             ? t('Not configured')
             : t('Dynamic Pricing')}
@@ -175,19 +182,11 @@ export function ModelPriceCell(props: {
     }
   } else {
     if (isUnconfiguredTaskUsageModel(model)) {
-      return (
-        <span className='text-muted-foreground text-sm'>
-          {t('Not configured')}
-        </span>
-      )
+      return <span className={statusTextClass}>{t('Not configured')}</span>
     }
     const tokenBased = isTokenBasedModel(model)
     if (!Number.isFinite(tokenBased ? model.model_ratio : model.model_price)) {
-      return (
-        <span className='text-muted-foreground text-sm'>
-          {t('Unset price')}
-        </span>
-      )
+      return <span className={statusTextClass}>{t('Unset price')}</span>
     }
     if (tokenBased) {
       metrics = [
@@ -255,7 +254,10 @@ export function ModelPriceCell(props: {
               {metric.label}
             </span>
             <span
-              className='min-w-0 font-mono text-sm break-words whitespace-normal tabular-nums'
+              className={cn(
+                'min-w-0 font-mono break-words whitespace-normal tabular-nums',
+                props.compact ? 'text-xs font-semibold' : 'text-sm'
+              )}
               title={metric.value}
             >
               {metric.value}

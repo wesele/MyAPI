@@ -26,21 +26,45 @@ var (
 	ErrSharedTrialDailyLimitReached = errors.New("shared trial daily limit reached")
 	ErrSharedTrialAdminUnavailable  = errors.New("admin user not available")
 	ErrSharedTrialRefillNotEligible = errors.New("token is not eligible for free trial refill")
-	ErrSharedTrialRefillCooldown    = errors.New("free trial refill is limited to once per week")
+	ErrSharedTrialRefillCooldown    = errors.New("free trial refill cooldown active")
 	ErrSharedTrialRefillAlreadyFull = errors.New("free trial quota is already full")
 )
 
 type SharedTrialRefillStatus struct {
-	Eligible     bool  `json:"eligible"`
-	CanRefill    bool  `json:"can_refill"`
-	AlreadyFull  bool  `json:"already_full"`
-	NextRefillAt int64 `json:"next_refill_at"`
-	TargetQuota  int   `json:"target_quota"`
+	Eligible           bool    `json:"eligible"`
+	CanRefill          bool    `json:"can_refill"`
+	AlreadyFull        bool    `json:"already_full"`
+	NextRefillAt       int64   `json:"next_refill_at"`
+	TargetQuota        int     `json:"target_quota"`
+	AmountCNY          float64 `json:"amount_cny"`
+	RefillIntervalDays int     `json:"refill_interval_days"`
 }
 
-// SharedTrialQuota returns the quota units corresponding to 1 RMB based on the
-// configured QuotaPerUnit and USDExchangeRate.
+func sharedTrialConfig() (amountCNY float64, refillDays int) {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	return operation_setting.GetSharedTrialAmountCNY(), operation_setting.GetSharedTrialRefillIntervalDays()
+}
+
+func sharedTrialExpiryTime(nowTime time.Time, refillDays int) int64 {
+	expiry := nowTime.AddDate(0, 1, 0).Unix()
+	if refillDays > 0 {
+		refillWindowExpiry := nowTime.AddDate(0, 0, refillDays).Unix()
+		if refillWindowExpiry > expiry {
+			expiry = refillWindowExpiry
+		}
+	}
+	return expiry
+}
+
+// SharedTrialQuota returns the quota units corresponding to the configured
+// free trial CNY amount based on QuotaPerUnit and USDExchangeRate.
 func SharedTrialQuota() int {
+	amountCNY, _ := sharedTrialConfig()
+	return sharedTrialQuotaForAmount(amountCNY)
+}
+
+func sharedTrialQuotaForAmount(amountCNY float64) int {
 	quotaPerUnit := common.QuotaPerUnit
 	if quotaPerUnit <= 0 || math.IsNaN(quotaPerUnit) || math.IsInf(quotaPerUnit, 0) {
 		quotaPerUnit = defaultTrialQuotaPerUnit
@@ -49,12 +73,12 @@ func SharedTrialQuota() int {
 	if exchangeRate <= 0 || math.IsNaN(exchangeRate) || math.IsInf(exchangeRate, 0) {
 		exchangeRate = defaultTrialExchangeRate
 	}
-	quota := common.QuotaRound(quotaPerUnit * SharedTrialAmountCNY / exchangeRate)
+	quota := common.QuotaRound(quotaPerUnit * amountCNY / exchangeRate)
 	return max(quota, 1)
 }
 
-// ClaimSharedTrialToken issues a 1-RMB, 1-month trial API token under the
-// 'admin' user's 'Direct' API key group, subject to SharedTrialDailyLimit unless
+// ClaimSharedTrialToken issues a trial API token under the 'admin' user's
+// 'Direct' API key group, subject to SharedTrialDailyLimit unless
 // bypassDailyLimit is true.
 func ClaimSharedTrialToken(bypassDailyLimit bool) (*Token, error) {
 	tokenKey, err := common.GenerateKey()
@@ -64,7 +88,8 @@ func ClaimSharedTrialToken(bypassDailyLimit bool) (*Token, error) {
 
 	var createdToken *Token
 	var tokenGroupId int
-	trialQuota := SharedTrialQuota()
+	amountCNY, refillDays := sharedTrialConfig()
+	trialQuota := sharedTrialQuotaForAmount(amountCNY)
 
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		var admin User
@@ -112,7 +137,7 @@ func ClaimSharedTrialToken(bypassDailyLimit bool) (*Token, error) {
 		}
 		tokenGroupId = tokenGroup.Id
 
-		expiredTime := nowTime.AddDate(0, 1, 0).Unix()
+		expiredTime := sharedTrialExpiryTime(nowTime, refillDays)
 		createdToken = &Token{
 			UserId:              admin.Id,
 			Name:                SharedTrialTokenName,
@@ -180,7 +205,7 @@ func effectiveTrialRefillAnchor(token *Token) int64 {
 }
 
 // GetSharedTrialRefillStatus reports whether liveToken is a Direct-group
-// free-trial key and whether it can currently be refilled to 1 RMB.
+// free-trial key and whether it can currently be refilled to the configured amount.
 func GetSharedTrialRefillStatus(liveToken *Token) (*SharedTrialRefillStatus, error) {
 	if liveToken == nil {
 		return &SharedTrialRefillStatus{}, nil
@@ -197,7 +222,12 @@ func GetSharedTrialRefillStatus(liveToken *Token) (*SharedTrialRefillStatus, err
 		return &SharedTrialRefillStatus{Eligible: false}, nil
 	}
 
-	targetQuota := SharedTrialQuota()
+	amountCNY, refillDays := sharedTrialConfig()
+	if refillDays <= 0 {
+		return &SharedTrialRefillStatus{Eligible: false}, nil
+	}
+	intervalSeconds := int64(refillDays) * 24 * 60 * 60
+	targetQuota := sharedTrialQuotaForAmount(amountCNY)
 	effectiveRemain := liveToken.RemainQuota
 	if !common.RedisEnabled {
 		effectiveRemain = dbToken.RemainQuota + peekPendingTokenQuotaDelta(dbToken.Id)
@@ -207,22 +237,25 @@ func GetSharedTrialRefillStatus(liveToken *Token) (*SharedTrialRefillStatus, err
 	now := time.Now().Unix()
 	var nextRefillAt int64
 	anchor := effectiveTrialRefillAnchor(dbToken)
-	inCooldown := anchor > 0 && now < anchor+SharedTrialRefillIntervalSeconds
+	inCooldown := anchor > 0 && now < anchor+intervalSeconds
 	if inCooldown {
-		nextRefillAt = anchor + SharedTrialRefillIntervalSeconds
+		nextRefillAt = anchor + intervalSeconds
 	}
 
 	return &SharedTrialRefillStatus{
-		Eligible:     true,
-		CanRefill:    !alreadyFull && !inCooldown,
-		AlreadyFull:  alreadyFull,
-		NextRefillAt: nextRefillAt,
-		TargetQuota:  targetQuota,
+		Eligible:           true,
+		CanRefill:          !alreadyFull && !inCooldown,
+		AlreadyFull:        alreadyFull,
+		NextRefillAt:       nextRefillAt,
+		TargetQuota:        targetQuota,
+		AmountCNY:          amountCNY,
+		RefillIntervalDays: refillDays,
 	}, nil
 }
 
 // RefillSharedTrialToken resets a Direct-group free-trial token's remaining
-// quota back to 1 RMB at most once per week and extends near-term expiry to 1 month.
+// quota back to the configured amount after the configured interval and extends
+// near-term expiry.
 func RefillSharedTrialToken(tokenKey string) (*Token, int64, error) {
 	liveToken, err := GetTokenByKey(tokenKey, false)
 	if err != nil {
@@ -233,7 +266,12 @@ func RefillSharedTrialToken(tokenKey string) (*Token, int64, error) {
 		common.SysLog(common.LogText("failed to invalidate token cache before trial refill: %s", cacheErr.Error()))
 	}
 
-	targetQuota := SharedTrialQuota()
+	amountCNY, refillDays := sharedTrialConfig()
+	if refillDays <= 0 {
+		return nil, 0, ErrSharedTrialRefillNotEligible
+	}
+	intervalSeconds := int64(refillDays) * 24 * 60 * 60
+	targetQuota := sharedTrialQuotaForAmount(amountCNY)
 	var updatedToken Token
 	var nextRefillAt int64
 
@@ -253,8 +291,8 @@ func RefillSharedTrialToken(tokenKey string) (*Token, int64, error) {
 		nowTime := time.Now()
 		now := nowTime.Unix()
 		anchor := effectiveTrialRefillAnchor(&dbToken)
-		if anchor > 0 && now < anchor+SharedTrialRefillIntervalSeconds {
-			nextRefillAt = anchor + SharedTrialRefillIntervalSeconds
+		if anchor > 0 && now < anchor+intervalSeconds {
+			nextRefillAt = anchor + intervalSeconds
 			return ErrSharedTrialRefillCooldown
 		}
 
@@ -273,9 +311,9 @@ func RefillSharedTrialToken(tokenKey string) (*Token, int64, error) {
 			"trial_refilled_at": now,
 			"accessed_time":     now,
 		}
-		oneMonthLater := nowTime.AddDate(0, 1, 0).Unix()
-		if dbToken.ExpiredTime != -1 && dbToken.ExpiredTime < oneMonthLater {
-			updates["expired_time"] = oneMonthLater
+		minExpiry := sharedTrialExpiryTime(nowTime, refillDays)
+		if dbToken.ExpiredTime != -1 && dbToken.ExpiredTime < minExpiry {
+			updates["expired_time"] = minExpiry
 		}
 		if err := tx.Model(&Token{}).Where("id = ?", dbToken.Id).Updates(updates).Error; err != nil {
 			return err
@@ -283,7 +321,7 @@ func RefillSharedTrialToken(tokenKey string) (*Token, int64, error) {
 		if err := tx.First(&updatedToken, "id = ?", dbToken.Id).Error; err != nil {
 			return err
 		}
-		nextRefillAt = now + SharedTrialRefillIntervalSeconds
+		nextRefillAt = now + intervalSeconds
 		return nil
 	})
 	if err != nil {

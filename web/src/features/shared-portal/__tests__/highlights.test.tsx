@@ -26,81 +26,12 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { render, screen, within } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
-import { expect, test, vi } from 'vitest'
+import { expect, test } from 'vitest'
 
-import {
-  publicCatalog,
-  publicReferencePrices,
-  publicSurveyResults,
-} from '../api'
+import { publicCatalog, publicReferencePrices } from '../api'
 import { PortalHighlights } from '../highlights'
 
-test('shows the OpenCode goal when responses exceed it and keeps the survey link accessible', async () => {
-  const root = createRootRoute({ component: Outlet })
-  const home = createRoute({
-    getParentRoute: () => root,
-    path: '/',
-    component: PortalHighlights,
-  })
-  const survey = createRoute({
-    getParentRoute: () => root,
-    path: '/survey',
-  })
-  const router = createRouter({
-    routeTree: root.addChildren([home, survey]),
-    history: createMemoryHistory({ initialEntries: ['/'] }),
-  })
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
-  client.setQueryData(publicCatalog.queryKey, {
-    success: true,
-    data: [],
-    vendors: [],
-    group_ratio: {},
-    usable_group: {},
-    supported_endpoint: {},
-    auto_groups: [],
-  })
-  client.setQueryData(publicReferencePrices.queryKey, {})
-  client.setQueryData(publicSurveyResults.queryKey, [
-    { amount: 10, count: 5 },
-    { amount: 50, count: 7 },
-  ])
-
-  const view = render(
-    <QueryClientProvider client={client}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>
-  )
-  try {
-    const card = await screen.findByRole('region', { name: 'OpenCode' })
-    const tiers = within(card).getAllByRole('listitem')
-    expect(tiers.map((tier) => tier.textContent)).toEqual([
-      '10 yuanRoughly equivalent to the 39 yuan subscription in China',
-      '20 yuanRoughly equivalent to the 79 yuan subscription in China',
-      '50 yuanRoughly equivalent to the 199 yuan subscription in China',
-    ])
-    const progress = within(card).getByRole('progressbar')
-    expect(progress).toHaveAccessibleName('12 of 10 participants')
-    expect(progress).toHaveAttribute('aria-valuenow', '10')
-    expect(progress).toHaveAttribute('aria-valuemax', '10')
-
-    const link = within(card).getByRole('link', { name: 'Take the survey' })
-    expect(link).toHaveAttribute('href', '/survey')
-    link.focus()
-    await userEvent.setup().keyboard('{Enter}')
-    await vi.waitFor(() =>
-      expect(router.state.location.pathname).toBe('/survey')
-    )
-  } finally {
-    view.unmount()
-    client.clear()
-  }
-})
-
-test('renders the top six lowest input-price models in a multi-column grid', async () => {
+test('renders the top six lowest input-price models in a multi-column grid without the OpenCode survey', async () => {
   const root = createRootRoute({ component: Outlet })
   const home = createRoute({
     getParentRoute: () => root,
@@ -191,7 +122,6 @@ test('renders the top six lowest input-price models in a multi-column grid', asy
       checked: '2026-11-21',
     },
   })
-  client.setQueryData(publicSurveyResults.queryKey, [])
 
   const view = render(
     <QueryClientProvider client={client}>
@@ -202,6 +132,9 @@ test('renders the top six lowest input-price models in a multi-column grid', asy
     const region = await screen.findByRole('region', {
       name: 'Models and pricing',
     })
+    expect(
+      screen.queryByRole('region', { name: 'OpenCode' })
+    ).not.toBeInTheDocument()
     const list = within(region).getByRole('list')
     expect(list).toHaveClass('sm:grid-cols-2')
 
@@ -219,6 +152,15 @@ test('renders the top six lowest input-price models in a multi-column grid', asy
       within(region).queryByText('model-expensive')
     ).not.toBeInTheDocument()
     expect(within(items[0]).getByText('90% off')).toBeVisible()
+    expect(within(items[0]).getByText('model-tier-1')).toHaveClass(
+      'text-base',
+      'font-bold'
+    )
+    const unitLabel = within(items[0]).getByText('Per 1M input tokens')
+    expect(unitLabel.previousElementSibling).toHaveClass(
+      'text-xs',
+      'font-semibold'
+    )
   } finally {
     view.unmount()
     client.clear()

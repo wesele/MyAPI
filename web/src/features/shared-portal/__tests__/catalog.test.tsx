@@ -122,11 +122,22 @@ test('shows a comparable price card and filters the catalog by model name', asyn
     </QueryClientProvider>
   )
 
-  expect(await screen.findByText('Example model')).toBeVisible()
+  const title = await screen.findByText('Example model')
+  expect(title).toBeVisible()
+  expect(title).toHaveClass(
+    'text-base',
+    'group-data-[size=sm]/card:text-base',
+    'font-bold'
+  )
+  expect(title).not.toHaveClass('group-data-[size=sm]/card:text-sm')
   expect(screen.queryByText('Hidden Vendor')).not.toBeInTheDocument()
   expect(screen.getByText('An efficient text model')).toBeVisible()
-  expect(screen.getByText('$0.34 / ¥2.45')).toBeVisible()
-  expect(screen.getByText('$0.67 / ¥4.89')).toBeVisible()
+  const inputPrice = screen.getByText('$0.34 / ¥2.45')
+  expect(inputPrice).toBeVisible()
+  expect(inputPrice).toHaveClass('text-xs', 'font-semibold')
+  const outputPrice = screen.getByText('$0.67 / ¥4.89')
+  expect(outputPrice).toBeVisible()
+  expect(outputPrice).toHaveClass('text-xs', 'font-semibold')
   const discounts = await screen.findAllByText('66.5% off')
   expect(discounts).toHaveLength(2)
   const firstRef = screen.getByText('Official reference price · ¥7.3')
@@ -275,4 +286,138 @@ test('shows fold discount in Chinese locale on the catalog card', async () => {
   } finally {
     await i18next.changeLanguage('en')
   }
+})
+
+test('sorts catalog models by price and name ascending and descending while keeping unpriced models last', async () => {
+  const root = createRootRoute({ component: Outlet })
+  const catalog = createRoute({
+    getParentRoute: () => root,
+    path: '/catalog',
+    component: SharedModelsPage,
+  })
+  const router = createRouter({
+    routeTree: root.addChildren([catalog]),
+    history: createMemoryHistory({ initialEntries: ['/catalog'] }),
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  client.setQueryData(STATUS_QUERY_KEY, { usd_exchange_rate: 7.3 })
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (path: string) => {
+      if (path === '/api/pricing') {
+        return Response.json({
+          success: true,
+          data: [
+            {
+              model_name: 'zeta-mid',
+              model_ratio: 0.5,
+              completion_ratio: 2,
+              quota_type: 0,
+              enable_groups: ['default'],
+            },
+            {
+              model_name: 'alpha-high',
+              model_ratio: 2,
+              completion_ratio: 2,
+              quota_type: 0,
+              enable_groups: ['default'],
+            },
+            {
+              model_name: 'unpriced-model',
+              billing_mode: 'tiered_expr',
+              billing_expr: 'u("seconds") * 0.1',
+              billing_usage_schema: {
+                seconds: { type: 'number', unit: 'second' },
+              },
+              enable_groups: ['default'],
+            },
+            {
+              model_name: 'beta-low',
+              model_ratio: 0.1,
+              completion_ratio: 2,
+              quota_type: 0,
+              enable_groups: ['default'],
+            },
+          ],
+          group_ratio: { default: 1 },
+          vendors: [],
+        })
+      }
+      if (path.startsWith('/api/perf-metrics/summary')) {
+        return Response.json({
+          success: true,
+          data: { window_start: 0, window_end: 86400, models: [] },
+        })
+      }
+      return Response.json({})
+    })
+  )
+
+  const user = userEvent.setup()
+  const view = render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  )
+
+  const readOrder = () =>
+    [...view.container.querySelectorAll('[data-slot="card-title"]')].map(
+      (el) => el.textContent
+    )
+
+  expect(await screen.findByText('zeta-mid')).toBeVisible()
+  const unpricedCard = screen
+    .getByText('unpriced-model')
+    .closest('[data-slot="card"]')
+  expect(unpricedCard).not.toBeNull()
+  const priceBox = unpricedCard?.querySelector(
+    '[data-slot="card-content"] > div'
+  )
+  expect(priceBox).not.toBeNull()
+  expect(priceBox?.querySelector('.text-xs')).not.toBeNull()
+  expect(priceBox?.querySelector('.text-sm')).toBeNull()
+  expect(readOrder()).toEqual([
+    'zeta-mid',
+    'alpha-high',
+    'unpriced-model',
+    'beta-low',
+  ])
+
+  await user.click(screen.getByRole('button', { name: 'Default' }))
+  await user.click(screen.getByRole('menuitem', { name: 'Price: Low to High' }))
+  expect(readOrder()).toEqual([
+    'beta-low',
+    'zeta-mid',
+    'alpha-high',
+    'unpriced-model',
+  ])
+
+  await user.click(screen.getByRole('button', { name: 'Price: Low to High' }))
+  await user.click(screen.getByRole('menuitem', { name: 'Price: High to Low' }))
+  expect(readOrder()).toEqual([
+    'alpha-high',
+    'zeta-mid',
+    'beta-low',
+    'unpriced-model',
+  ])
+
+  await user.click(screen.getByRole('button', { name: 'Price: High to Low' }))
+  await user.click(screen.getByRole('menuitem', { name: 'Name: A to Z' }))
+  expect(readOrder()).toEqual([
+    'alpha-high',
+    'beta-low',
+    'unpriced-model',
+    'zeta-mid',
+  ])
+
+  await user.click(screen.getByRole('button', { name: 'Name: A to Z' }))
+  await user.click(screen.getByRole('menuitem', { name: 'Name: Z to A' }))
+  expect(readOrder()).toEqual([
+    'zeta-mid',
+    'unpriced-model',
+    'beta-low',
+    'alpha-high',
+  ])
 })

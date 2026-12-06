@@ -28,6 +28,8 @@ const trialRefillSchema = z.object({
   already_full: z.boolean(),
   next_refill_at: z.number(),
   target_quota: z.number(),
+  amount_cny: z.number().optional(),
+  refill_interval_days: z.number().optional(),
 })
 
 const keyUsageSchema = z.object({
@@ -83,6 +85,8 @@ const trialRefillResponseSchema = z.object({
     remain_quota: z.number(),
     expired_time: z.number(),
     next_refill_at: z.number(),
+    amount_cny: z.number().optional(),
+    refill_interval_days: z.number().optional(),
   }),
 })
 
@@ -118,9 +122,16 @@ export type TrialRefillResult =
         remain_quota: number
         expired_time: number
         next_refill_at: number
+        amount_cny?: number
+        refill_interval_days?: number
       }
     }
-  | { ok: false; error: TrialRefillError; nextRefillAt?: number }
+  | {
+      ok: false
+      error: TrialRefillError
+      nextRefillAt?: number
+      refillIntervalDays?: number
+    }
 
 const SHARED_TRIAL_KEY_STORAGE = 'shared_trial_key'
 
@@ -331,6 +342,14 @@ export async function refillTrialKey(id: string): Promise<TrialRefillResult> {
       typeof (body as { next_refill_at?: unknown }).next_refill_at === 'number'
         ? (body as { next_refill_at: number }).next_refill_at
         : undefined
+    const refillIntervalDays =
+      body &&
+      typeof body === 'object' &&
+      'refill_interval_days' in body &&
+      typeof (body as { refill_interval_days?: unknown })
+        .refill_interval_days === 'number'
+        ? (body as { refill_interval_days: number }).refill_interval_days
+        : undefined
     if (response.status === 403 || code === 'not_eligible') {
       return { ok: false, error: 'notEligible' }
     }
@@ -338,7 +357,12 @@ export async function refillTrialKey(id: string): Promise<TrialRefillResult> {
       return { ok: false, error: 'alreadyFull' }
     }
     if (code === 'refill_cooldown') {
-      return { ok: false, error: 'cooldown', nextRefillAt }
+      return {
+        ok: false,
+        error: 'cooldown',
+        nextRefillAt,
+        refillIntervalDays,
+      }
     }
     if (response.status === 429) {
       return { ok: false, error: 'rateLimited' }

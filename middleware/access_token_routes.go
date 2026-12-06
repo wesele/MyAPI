@@ -242,6 +242,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 
 	// The administrative survey summary is available to root dashboard sessions.
 	"GET /api/shared/survey/summary": accessTokenSessionRule,
+	// Uploading a new extension archive is restricted to root dashboard sessions.
+	"POST /api/shared/extension/upload": accessTokenSessionRule,
 
 	// router/api-router.go: /api/redemption
 	"GET /api/redemption/":                          accessTokenScopeRule("redemption:read"),

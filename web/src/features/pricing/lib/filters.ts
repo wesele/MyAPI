@@ -159,7 +159,7 @@ const PRICE_SORTS: Partial<
  * per call (task models use their first usage example). Undefined when the
  * model has no price of that kind.
  */
-function getSortPrice(
+export function getSortPrice(
   listedModel: PricingModel,
   kind: SortPriceKind
 ): number | undefined {
@@ -220,6 +220,11 @@ export function sortModels(
     case SORT_OPTIONS.NAME:
       sorted.sort((a, b) =>
         (a.model_name || '').localeCompare(b.model_name || '')
+      )
+      break
+    case SORT_OPTIONS.NAME_DESC:
+      sorted.sort((a, b) =>
+        (b.model_name || '').localeCompare(a.model_name || '')
       )
       break
   }

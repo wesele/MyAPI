@@ -67,6 +67,8 @@ func SetApiRouter(router *gin.Engine) {
 		sharedPortal.PUT("/survey", middleware.CriticalRateLimit(), controller.SaveSubscriptionInterest)
 		sharedPortal.GET("/survey/results", controller.GetSubscriptionInterestSummary)
 		sharedPortal.GET("/survey/summary", middleware.RootAuth(), controller.GetSubscriptionInterestSummary)
+		apiRouter.GET("/shared/extension/latest", middleware.DisableCache(), controller.GetLatestSharedExtension)
+		apiRouter.POST("/shared/extension/upload", middleware.DisableCache(), middleware.RootAuth(), controller.UploadSharedExtension)
 		perfMetricsRoute := apiRouter.Group("/perf-metrics")
 		perfMetricsRoute.Use(middleware.HeaderNavModulePublicOrUserAuth("pricing"))
 		{

@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -166,7 +167,7 @@ func ClaimSharedTrialKey(c *gin.Context) {
 }
 
 // GetSharedTokenUsage returns token usage details for the shared portal along
-// with the masked key hint and Direct free-trial weekly refill eligibility.
+// with the masked key hint and Direct free-trial refill eligibility.
 func GetSharedTokenUsage(c *gin.Context) {
 	token, ok := resolveTokenFromAuthHeader(c)
 	if !ok {
@@ -196,7 +197,7 @@ func GetSharedTokenUsage(c *gin.Context) {
 }
 
 // RefillSharedTrialKey resets a Direct-group free-trial API key's remaining
-// quota back to 1 RMB once per week.
+// quota back to the configured amount after the configured interval.
 func RefillSharedTrialKey(c *gin.Context) {
 	tokenKey := c.GetString("token_key")
 	if tokenKey == "" {
@@ -205,14 +206,25 @@ func RefillSharedTrialKey(c *gin.Context) {
 	}
 
 	token, nextRefillAt, err := model.RefillSharedTrialToken(tokenKey)
+	common.OptionMapRWMutex.RLock()
+	amountCNY := operation_setting.GetSharedTrialAmountCNY()
+	refillDays := operation_setting.GetSharedTrialRefillIntervalDays()
+	common.OptionMapRWMutex.RUnlock()
 	if err != nil {
 		switch {
 		case errors.Is(err, model.ErrSharedTrialRefillNotEligible):
-			writeSharedTrialError(c, http.StatusForbidden, "not_eligible", "This API Key is not eligible for free weekly refills.")
+			writeSharedTrialError(c, http.StatusForbidden, "not_eligible", "This API Key is not eligible for free refills.")
 		case errors.Is(err, model.ErrSharedTrialRefillCooldown):
-			common.ApiErrorStatus(c, http.StatusTooManyRequests, common.NewMessage("Free refill is limited to once per week."), gin.H{
-				"code":           "refill_cooldown",
-				"next_refill_at": nextRefillAt,
+			var msg *common.Message
+			if refillDays == 1 {
+				msg = common.NewMessage("Free refill is limited to once every 1 day.")
+			} else {
+				msg = common.NewMessage("Free refill is limited to once every {{days}} days.", map[string]any{"days": refillDays})
+			}
+			common.ApiErrorStatus(c, http.StatusTooManyRequests, msg, gin.H{
+				"code":                 "refill_cooldown",
+				"next_refill_at":       nextRefillAt,
+				"refill_interval_days": refillDays,
 			})
 		case errors.Is(err, model.ErrSharedTrialRefillAlreadyFull):
 			writeSharedTrialError(c, http.StatusConflict, "already_full", "Your API Key quota is already full.")
@@ -227,9 +239,11 @@ func RefillSharedTrialKey(c *gin.Context) {
 		"success": true,
 		"message": "",
 		"data": gin.H{
-			"remain_quota":   token.RemainQuota,
-			"expired_time":   token.ExpiredTime,
-			"next_refill_at": nextRefillAt,
+			"remain_quota":         token.RemainQuota,
+			"expired_time":         token.ExpiredTime,
+			"next_refill_at":       nextRefillAt,
+			"amount_cny":           amountCNY,
+			"refill_interval_days": refillDays,
 		},
 	})
 }

@@ -22,6 +22,10 @@ func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.Han
 	frontendFS := common.EmbedFolder(assets.BuildFS, "web/dist")
 	compress := gzip.Gzip(gzip.DefaultCompression)
 
+	serveDownload := controller.ServeSharedDownload(frontendFS)
+	router.GET("/downloads/:filename", middleware.RouteTag("web"), serveDownload)
+	router.HEAD("/downloads/:filename", middleware.RouteTag("web"), serveDownload)
+
 	router.NoRoute(
 		pluginDispatcher,
 		middleware.RouteTag("web"),

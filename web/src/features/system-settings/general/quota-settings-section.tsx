@@ -70,6 +70,31 @@ const quotaSchema = z.object({
       .number({ error: () => i18next.t('Please enter a valid number') })
       .positive({ error: () => i18next.t('Must be greater than 0') }),
   }),
+  shared_trial_setting: z.object({
+    amount_cny: z.preprocess(
+      (value) => (value === '' ? undefined : value),
+      z.coerce
+        .number({ error: () => i18next.t('Please enter a valid number') })
+        .positive({ error: () => i18next.t('Must be greater than 0') })
+        .max(10000, {
+          error: () =>
+            i18next.t('Must be less than or equal to {{max}}', { max: 10000 }),
+        })
+    ),
+    refill_interval_days: z.preprocess(
+      (value) => (value === '' ? undefined : value),
+      z.coerce
+        .number({ error: () => i18next.t('Please enter a valid number') })
+        .int({ error: () => i18next.t('Must be a whole number') })
+        .min(0, {
+          error: () => i18next.t('Must be greater than or equal to 0'),
+        })
+        .max(3650, {
+          error: () =>
+            i18next.t('Must be less than or equal to {{max}}', { max: 3650 }),
+        })
+    ),
+  }),
 })
 
 type QuotaFormValues = z.infer<typeof quotaSchema>
@@ -80,7 +105,8 @@ function formatQuotaInputValue(value: QuotaInputValue): string {
 }
 
 type QuotaSettingsSectionProps = {
-  defaultValues: QuotaFormValues
+  defaultValues: Omit<QuotaFormValues, 'shared_trial_setting'> &
+    Partial<Pick<QuotaFormValues, 'shared_trial_setting'>>
   complianceConfirmed?: boolean
 }
 
@@ -90,6 +116,13 @@ export function QuotaSettingsSection({
 }: QuotaSettingsSectionProps) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
+  const resolvedDefaultValues: QuotaFormValues = {
+    ...defaultValues,
+    shared_trial_setting: defaultValues.shared_trial_setting ?? {
+      amount_cny: 1,
+      refill_interval_days: 7,
+    },
+  }
   const handleNumberChange =
     (onChange: (value: QuotaInputValue) => void) =>
     (event: ChangeEvent<HTMLInputElement>) => {
@@ -104,7 +137,7 @@ export function QuotaSettingsSection({
         unknown,
         QuotaFormValues
       >,
-      defaultValues,
+      defaultValues: resolvedDefaultValues,
       onSubmit: async (_data, changedFields) => {
         for (const [key, value] of Object.entries(changedFields)) {
           await updateOption.mutateAsync({
@@ -273,6 +306,62 @@ export function QuotaSettingsSection({
                     {t('Quota given to invited users ({{formattedQuota}})', {
                       formattedQuota: formatQuotaInputValue(field.value),
                     })}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
+            <FormField
+              control={form.control}
+              name='shared_trial_setting.amount_cny'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Free Trial Key Amount (CNY)')}</FormLabel>
+                  <FormControl>
+                    <Input
+                      type='number'
+                      min={0}
+                      step='any'
+                      value={field.value ?? ''}
+                      onChange={field.onChange}
+                      name={field.name}
+                      onBlur={field.onBlur}
+                      ref={field.ref}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t(
+                      'Initial and refill amount (in CNY) for free trial API keys.'
+                    )}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
+            <FormField
+              control={form.control}
+              name='shared_trial_setting.refill_interval_days'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Free Trial Key Reset Days')}</FormLabel>
+                  <FormControl>
+                    <Input
+                      type='number'
+                      min={0}
+                      step={1}
+                      value={field.value ?? ''}
+                      onChange={field.onChange}
+                      name={field.name}
+                      onBlur={field.onBlur}
+                      ref={field.ref}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t(
+                      'Days between free quota refills for trial API keys. Set to 0 to disable free refills.'
+                    )}
                   </FormDescription>
                   <FormMessage />
                 </FormItem>

@@ -20,6 +20,7 @@ import type { TFunction } from 'i18next'
 
 import { readTokenTierChain } from '@/features/pricing/lib/billing-expression/display'
 import { compileBillingExpression } from '@/features/pricing/lib/billing-expression/parser'
+import { getSortPrice } from '@/features/pricing/lib/filters'
 import { calculateTokenPrice } from '@/features/pricing/lib/price'
 import type { PricingModel } from '@/features/pricing/types'
 import { normalizeInterfaceLanguage } from '@/i18n/languages'
@@ -282,4 +283,73 @@ export function discountFold(current: number, original: number | undefined) {
     return rounded >= 10 ? undefined : rounded
   }
   return Math.max(0.01, Math.round(fold * 100) / 100)
+}
+
+export const CATALOG_SORT_OPTIONS = [
+  'default',
+  'price-asc',
+  'price-desc',
+  'name-asc',
+  'name-desc',
+] as const
+
+export type CatalogSortOption = (typeof CATALOG_SORT_OPTIONS)[number]
+
+export function getCatalogModelSortPrice(
+  model: PricingModel,
+  ratio: number
+): number | undefined {
+  const prices = comparablePrices(model, ratio)
+  const comparable =
+    prices.find(
+      (item) => item.kind === 'input' && Number.isFinite(item.current)
+    ) ??
+    prices.find(
+      (item) => item.kind === 'request' && Number.isFinite(item.current)
+    )
+  if (comparable) return comparable.current
+
+  if (!Number.isFinite(ratio)) return undefined
+  for (const kind of ['input', 'request', 'output'] as const) {
+    const basePrice = getSortPrice(model, kind)
+    if (basePrice !== undefined && Number.isFinite(basePrice)) {
+      return basePrice * ratio
+    }
+  }
+  return undefined
+}
+
+export function sortCatalogModels<
+  T extends { model: PricingModel; ratio: number },
+>(entries: readonly T[], sortBy: CatalogSortOption): T[] {
+  const sorted = [...entries]
+  if (sortBy === 'default') return sorted
+
+  if (sortBy === 'name-asc' || sortBy === 'name-desc') {
+    const dir = sortBy === 'name-asc' ? 1 : -1
+    sorted.sort(
+      (a, b) =>
+        dir * (a.model.model_name || '').localeCompare(b.model.model_name || '')
+    )
+    return sorted
+  }
+
+  const dir = sortBy === 'price-asc' ? 1 : -1
+  const prices = new Map<T, number | undefined>(
+    sorted.map((entry) => [
+      entry,
+      getCatalogModelSortPrice(entry.model, entry.ratio),
+    ])
+  )
+  sorted.sort((a, b) => {
+    const priceA = prices.get(a)
+    const priceB = prices.get(b)
+    if (priceA === undefined || priceB === undefined) {
+      return Number(priceA === undefined) - Number(priceB === undefined)
+    }
+    const diff = priceA - priceB
+    if (diff !== 0) return dir * diff
+    return (a.model.model_name || '').localeCompare(b.model.model_name || '')
+  })
+  return sorted
 }

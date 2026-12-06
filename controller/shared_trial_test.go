@@ -34,6 +34,9 @@ func setupSharedTrialTest(t *testing.T) (*gorm.DB, *gin.Engine, model.User) {
 	previousExchangeRate := operation_setting.USDExchangeRate
 	previousRedisEnabled := common.RedisEnabled
 	previousCookieSecure := common.SessionCookieSecure
+	previousOptionMap := common.OptionMap
+	previousTrialAmount := operation_setting.GetSharedTrialAmountCNY()
+	previousTrialDays := operation_setting.GetSharedTrialRefillIntervalDays()
 
 	model.DB = db
 	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
@@ -41,9 +44,23 @@ func setupSharedTrialTest(t *testing.T) (*gorm.DB, *gin.Engine, model.User) {
 	operation_setting.USDExchangeRate = 7.3
 	common.RedisEnabled = false
 	common.SessionCookieSecure = false
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap = make(map[string]string)
+	common.OptionMapRWMutex.Unlock()
 	sharedTrialIPLimiter = common.InMemoryRateLimiter{}
+	*operation_setting.GetSharedTrialSetting() = operation_setting.SharedTrialSetting{
+		AmountCNY:          operation_setting.DefaultSharedTrialAmountCNY,
+		RefillIntervalDays: operation_setting.DefaultSharedTrialRefillIntervalDays,
+	}
 
 	t.Cleanup(func() {
+		*operation_setting.GetSharedTrialSetting() = operation_setting.SharedTrialSetting{
+			AmountCNY:          previousTrialAmount,
+			RefillIntervalDays: previousTrialDays,
+		}
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previousOptionMap
+		common.OptionMapRWMutex.Unlock()
 		model.DB = previousDB
 		common.SetMainDatabaseType(previousType)
 		common.QuotaPerUnit = previousQuotaPerUnit
@@ -54,7 +71,7 @@ func setupSharedTrialTest(t *testing.T) (*gorm.DB, *gin.Engine, model.User) {
 		_ = sqlDB.Close()
 	})
 
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.TokenGroup{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.TokenGroup{}, &model.Option{}, &model.SystemTask{}))
 
 	admin := model.User{
 		Username: "admin",
@@ -473,4 +490,135 @@ func TestSharedTokenUsageAndWeeklyRefill(t *testing.T) {
 		assert.False(t, totalsResp.Data.TrialRefill.Eligible)
 		assert.Equal(t, http.StatusForbidden, doRefill(ineligibleKey).Code)
 	}
+}
+
+func TestSharedTrialCustomAmountAndRefillDays(t *testing.T) {
+	db, router, admin := setupSharedTrialTest(t)
+	t.Setenv("LOG_SQL_DSN", "")
+	require.NoError(t, model.InitLogDB())
+
+	sharedUsage := router.Group("/api/shared/usage/:id", middleware.SharedPortalRequest, middleware.TokenAuthReadOnly())
+	sharedUsage.GET("/totals", GetSharedTokenUsage)
+	sharedUsage.POST("/refill", RefillSharedTrialKey)
+
+	// Invalid option values must be rejected.
+	for key, invalidValues := range map[string][]string{
+		operation_setting.SharedTrialAmountCNYOptionKey:          {"0", "-1", "abc", "10001"},
+		operation_setting.SharedTrialRefillIntervalDaysOptionKey: {"-1", "1.5", "3651", "abc"},
+	} {
+		for _, val := range invalidValues {
+			assert.Error(t, model.UpdateOption(key, val), "expected %s=%s to fail", key, val)
+		}
+	}
+
+	// Configure 2.5 RMB and 3-day refill interval.
+	require.NoError(t, model.UpdateOption(operation_setting.SharedTrialAmountCNYOptionKey, "2.5"))
+	require.NoError(t, model.UpdateOption(operation_setting.SharedTrialRefillIntervalDaysOptionKey, "3"))
+
+	expectedQuota := common.QuotaRound(500000.0 * 2.5 / 7.3)
+	assert.Equal(t, expectedQuota, model.SharedTrialQuota())
+
+	claimRec := doSharedTrialRequest(router, "198.51.100.55:1234", true, nil)
+	require.Equal(t, http.StatusOK, claimRec.Code)
+	var claimResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Key string `json:"key"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(claimRec.Body.Bytes(), &claimResp))
+	rawKey := strings.TrimPrefix(claimResp.Data.Key, "sk-")
+
+	var tok model.Token
+	require.NoError(t, db.First(&tok, "key = ?", rawKey).Error)
+	assert.Equal(t, expectedQuota, tok.RemainQuota)
+
+	lookupID := strings.Repeat("B", 26)
+	doTotals := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/shared/usage/"+lookupID+"/totals", nil)
+		req.Header.Set("X-Shared-Portal", "1")
+		req.Header.Set("Authorization", "Bearer sk-"+rawKey)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	doRefill := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/shared/usage/"+lookupID+"/refill", nil)
+		req.Header.Set("X-Shared-Portal", "1")
+		req.Header.Set("Authorization", "Bearer sk-"+rawKey)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Exhaust quota 2 days after claim: still inside 3-day cooldown.
+	twoDaysAgo := time.Now().Unix() - 2*24*60*60
+	require.NoError(t, db.Model(&model.Token{}).Where("id = ?", tok.Id).Updates(map[string]any{
+		"remain_quota":      0,
+		"used_quota":        expectedQuota,
+		"status":            common.TokenStatusExhausted,
+		"trial_refilled_at": twoDaysAgo,
+	}).Error)
+
+	totalsRec := doTotals()
+	require.Equal(t, http.StatusOK, totalsRec.Code)
+	var totalsResp struct {
+		Data struct {
+			TrialRefill model.SharedTrialRefillStatus `json:"trial_refill"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(totalsRec.Body.Bytes(), &totalsResp))
+	assert.True(t, totalsResp.Data.TrialRefill.Eligible)
+	assert.False(t, totalsResp.Data.TrialRefill.CanRefill)
+	assert.Equal(t, expectedQuota, totalsResp.Data.TrialRefill.TargetQuota)
+	assert.Equal(t, 2.5, totalsResp.Data.TrialRefill.AmountCNY)
+	assert.Equal(t, 3, totalsResp.Data.TrialRefill.RefillIntervalDays)
+	assert.Equal(t, twoDaysAgo+3*24*60*60, totalsResp.Data.TrialRefill.NextRefillAt)
+
+	cooldownRec := doRefill()
+	require.Equal(t, http.StatusTooManyRequests, cooldownRec.Code)
+	var cooldownResp struct {
+		RefillIntervalDays int `json:"refill_interval_days"`
+	}
+	require.NoError(t, common.Unmarshal(cooldownRec.Body.Bytes(), &cooldownResp))
+	assert.Equal(t, 3, cooldownResp.RefillIntervalDays)
+
+	// After 3 days, refill succeeds and restores 2.5 RMB quota.
+	fourDaysAgo := time.Now().Unix() - 4*24*60*60
+	require.NoError(t, db.Model(&model.Token{}).Where("id = ?", tok.Id).Update("trial_refilled_at", fourDaysAgo).Error)
+	refillRec := doRefill()
+	require.Equal(t, http.StatusOK, refillRec.Code)
+	var refillResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			RemainQuota        int     `json:"remain_quota"`
+			AmountCNY          float64 `json:"amount_cny"`
+			RefillIntervalDays int     `json:"refill_interval_days"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(refillRec.Body.Bytes(), &refillResp))
+	assert.True(t, refillResp.Success)
+	assert.Equal(t, expectedQuota, refillResp.Data.RemainQuota)
+	assert.Equal(t, 2.5, refillResp.Data.AmountCNY)
+	assert.Equal(t, 3, refillResp.Data.RefillIntervalDays)
+
+	// Setting reset days to 0 disables free refills while still issuing tokens of the configured amount.
+	require.NoError(t, model.UpdateOption(operation_setting.SharedTrialRefillIntervalDaysOptionKey, "0"))
+	require.NoError(t, db.Model(&model.Token{}).Where("id = ?", tok.Id).Update("remain_quota", 10).Error)
+	totalsRec = doTotals()
+	require.Equal(t, http.StatusOK, totalsRec.Code)
+	require.NoError(t, common.Unmarshal(totalsRec.Body.Bytes(), &totalsResp))
+	assert.False(t, totalsResp.Data.TrialRefill.Eligible)
+	assert.Equal(t, http.StatusForbidden, doRefill().Code)
+
+	// Reset days > 30 extends expiry to at least the reset window.
+	require.NoError(t, model.UpdateOption(operation_setting.SharedTrialRefillIntervalDaysOptionKey, "45"))
+	beforeLong := time.Now()
+	longClaimRec := doSharedTrialRequest(router, "198.51.100.56:1234", true, nil)
+	require.Equal(t, http.StatusOK, longClaimRec.Code)
+	require.NoError(t, common.Unmarshal(longClaimRec.Body.Bytes(), &claimResp))
+	var longTok model.Token
+	require.NoError(t, db.First(&longTok, "key = ?", strings.TrimPrefix(claimResp.Data.Key, "sk-")).Error)
+	assert.GreaterOrEqual(t, longTok.ExpiredTime, beforeLong.AddDate(0, 0, 45).Unix()-5)
+	_ = admin
 }

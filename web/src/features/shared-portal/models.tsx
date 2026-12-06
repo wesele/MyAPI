@@ -17,7 +17,14 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { ArrowDown, ArrowUp, Layers3, Search } from 'lucide-react'
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Check,
+  Layers3,
+  Search,
+} from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -31,6 +38,13 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
@@ -43,6 +57,7 @@ import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { getLobeIcon } from '@/lib/lobe-icon'
+import { cn } from '@/lib/utils'
 
 import {
   getPublicPerfMetricsSummary,
@@ -52,12 +67,15 @@ import {
 } from './api'
 import { SharedPortalLayout } from './layout'
 import {
+  CATALOG_SORT_OPTIONS,
+  type CatalogSortOption,
   comparablePrices,
   createQuoteFormatters,
   formatDiscountLabel,
   getPublicModelGroup,
   getReferenceAmount,
   referencePriceKinds,
+  sortCatalogModels,
 } from './pricing'
 
 function CatalogModel(props: {
@@ -96,7 +114,7 @@ function CatalogModel(props: {
         <span className='bg-accent text-accent-foreground grid size-6 shrink-0 place-items-center rounded-md'>
           {icon ?? <Layers3 className='size-3.5' aria-hidden='true' />}
         </span>
-        <CardTitle className='min-w-0 font-mono text-sm leading-snug font-semibold wrap-anywhere'>
+        <CardTitle className='min-w-0 font-mono text-base leading-snug font-bold wrap-anywhere group-data-[size=sm]/card:text-base'>
           {props.model.model_name}
         </CardTitle>
       </CardHeader>
@@ -121,6 +139,7 @@ function CatalogModel(props: {
                 formatAmount: props.format.quote,
               }}
               showExpression={false}
+              compact
             />
           </div>
         ) : (
@@ -157,7 +176,7 @@ function CatalogModel(props: {
                       </span>
                     )}
                   </dt>
-                  <dd className='mt-0.5 text-base leading-tight font-semibold tracking-tight tabular-nums'>
+                  <dd className='mt-0.5 text-xs leading-tight font-semibold tabular-nums'>
                     {props.format.quote(price.current)}
                   </dd>
                   {(original || discountLabel) && (
@@ -218,6 +237,7 @@ export function SharedModelsPage() {
     status?.usd_exchange_rate
   )
   const [search, setSearch] = useState('')
+  const [sortBy, setSortBy] = useState<CatalogSortOption>('default')
   const pricing = useQuery(publicCatalog)
   const references = useQuery(publicReferencePrices)
   const data = pricing.data
@@ -237,7 +257,14 @@ export function SharedModelsPage() {
     meta: { errorToast: false },
   })
   const term = search.trim().toLowerCase()
-  const models = (data?.data ?? []).flatMap((model) => {
+  const sortLabels: Record<CatalogSortOption, string> = {
+    default: t('Default'),
+    'price-asc': t('Price: Low to High'),
+    'price-desc': t('Price: High to Low'),
+    'name-asc': t('Name: A to Z'),
+    'name-desc': t('Name: Z to A'),
+  }
+  const filteredModels = (data?.data ?? []).flatMap((model) => {
     if (!data) return []
     const group = getPublicModelGroup(model, data.group_ratio)
     if (!group) return []
@@ -263,6 +290,10 @@ export function SharedModelsPage() {
       },
     ]
   })
+  const models = useMemo(
+    () => sortCatalogModels(filteredModels, sortBy),
+    [filteredModels, sortBy]
+  )
   return (
     <SharedPortalLayout wide>
       <section className='border-border/70 via-background to-background flex flex-col gap-3 rounded-2xl border bg-linear-to-br from-teal-500/10 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-3.5'>
@@ -274,19 +305,56 @@ export function SharedModelsPage() {
             {t('Compare our input and output rates with official prices.')}
           </p>
         </div>
-        <div className='relative w-full shrink-0 sm:w-64 md:w-72'>
-          <Search
-            className='text-muted-foreground pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2'
-            aria-hidden='true'
-          />
-          <Input
-            className='bg-background h-9 ps-9 text-sm'
-            type='search'
-            aria-label={t('Search models')}
-            placeholder={t('Search models')}
-            value={search}
-            onChange={(event) => setSearch(event.currentTarget.value)}
-          />
+        <div className='flex w-full shrink-0 flex-wrap items-center gap-2 sm:w-auto'>
+          <div className='relative min-w-0 flex-1 sm:w-56 sm:flex-initial md:w-64'>
+            <Search
+              className='text-muted-foreground pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2'
+              aria-hidden='true'
+            />
+            <Input
+              className='bg-background h-9 ps-9 text-sm'
+              type='search'
+              aria-label={t('Search models')}
+              placeholder={t('Search models')}
+              value={search}
+              onChange={(event) => setSearch(event.currentTarget.value)}
+            />
+          </div>
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  type='button'
+                  variant='outline'
+                  size='sm'
+                  className='bg-background h-9 gap-1.5 px-3 text-xs sm:text-sm'
+                />
+              }
+            >
+              <ArrowUpDown className='size-3.5' aria-hidden='true' />
+              <span>{sortLabels[sortBy]}</span>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align='end' className='w-48'>
+              <DropdownMenuGroup>
+                {CATALOG_SORT_OPTIONS.map((option) => (
+                  <DropdownMenuItem
+                    key={option}
+                    onClick={() => setSortBy(option)}
+                    className='gap-2'
+                  >
+                    <Check
+                      className={cn(
+                        'size-4 shrink-0',
+                        sortBy === option ? 'opacity-100' : 'opacity-0'
+                      )}
+                      aria-hidden='true'
+                    />
+                    {sortLabels[option]}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </section>
       {pricing.isPending && (

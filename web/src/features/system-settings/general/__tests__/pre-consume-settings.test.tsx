@@ -145,3 +145,41 @@ test.each(['', '-1'])(
     expect(api.put).not.toHaveBeenCalled()
   }
 )
+
+test('saves valid free trial key amount and reset days and rejects invalid values', async () => {
+  const user = userEvent.setup()
+  await renderSettings()
+
+  const amountInput = screen.getByRole('spinbutton', {
+    name: 'Free Trial Key Amount (CNY)',
+  })
+  const daysInput = screen.getByRole('spinbutton', {
+    name: 'Free Trial Key Reset Days',
+  })
+  expect(amountInput).toHaveValue(1)
+  expect(daysInput).toHaveValue(7)
+
+  fireEvent.change(amountInput, { target: { value: '0' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+  await waitFor(() =>
+    expect(amountInput).toHaveAttribute('aria-invalid', 'true')
+  )
+  expect(api.put).not.toHaveBeenCalled()
+
+  await user.clear(amountInput)
+  await user.type(amountInput, '2.5')
+  await user.clear(daysInput)
+  await user.type(daysInput, '14')
+  await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+  await waitFor(() => {
+    expect(api.put).toHaveBeenCalledWith('/api/option/', {
+      key: 'shared_trial_setting.amount_cny',
+      value: 2.5,
+    })
+    expect(api.put).toHaveBeenCalledWith('/api/option/', {
+      key: 'shared_trial_setting.refill_interval_days',
+      value: 14,
+    })
+  })
+})

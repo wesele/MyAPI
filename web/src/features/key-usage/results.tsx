@@ -90,23 +90,57 @@ function formatDateTime(timestampSec: number, locale: string): string {
   }).format(timestampSec * 1000)
 }
 
+function formatTrialAmountCNY(amountCNY: number, locale: string): string {
+  return new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency: 'CNY',
+    currencyDisplay: 'narrowSymbol',
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  }).format(amountCNY)
+}
+
+function formatCooldownHint(
+  days: number,
+  nextRefillAt: number,
+  locale: string,
+  t: (key: string, options?: Record<string, string>) => string
+): string {
+  const date = formatDateTime(nextRefillAt, locale)
+  if (days === 1) {
+    return t(
+      'Free refill is available once every 1 day. Next refill available on {{date}}.',
+      { date }
+    )
+  }
+  return t(
+    'Free refill is available once every {{days}} days. Next refill available on {{date}}.',
+    { days: formatNumber(days, locale), date }
+  )
+}
+
 function getRefillHint(
   refill: TrialRefillStatus,
   locale: string,
   t: (key: string, options?: Record<string, string>) => string
 ): string {
+  const days = refill.refill_interval_days ?? 7
+  const amountLabel = formatTrialAmountCNY(refill.amount_cny ?? 1, locale)
   if (refill.next_refill_at > 0) {
-    return t(
-      'Free refill is available once per week. Next refill available on {{date}}.',
-      {
-        date: formatDateTime(refill.next_refill_at, locale),
-      }
-    )
+    return formatCooldownHint(days, refill.next_refill_at, locale, t)
   }
   if (refill.already_full) {
-    return t('Quota is already full (¥1).')
+    return t('Quota is already full ({{amount}}).', { amount: amountLabel })
   }
-  return t('Reset quota to ¥1 for free (once per week)')
+  if (days === 1) {
+    return t('Reset quota to {{amount}} for free (once every 1 day)', {
+      amount: amountLabel,
+    })
+  }
+  return t('Reset quota to {{amount}} for free (once every {{days}} days)', {
+    amount: amountLabel,
+    days: formatNumber(days, locale),
+  })
 }
 
 export function KeyUsageResults(props: {
@@ -161,10 +195,19 @@ export function KeyUsageResults(props: {
     const result = await refillTrialKey(props.lookupId)
     setRefillPending(false)
 
+    const fallbackAmount = formatTrialAmountCNY(
+      usage.trial_refill?.amount_cny ?? 1,
+      locale
+    )
+
     if (result.ok) {
+      const refilledAmount = formatTrialAmountCNY(
+        result.data.amount_cny ?? usage.trial_refill?.amount_cny ?? 1,
+        locale
+      )
       setRefillFeedback({
         type: 'success',
-        text: t('Quota refilled to ¥1.'),
+        text: t('Quota refilled to {{amount}}.', { amount: refilledAmount }),
       })
       props.onUsageUpdated?.()
       return
@@ -173,21 +216,23 @@ export function KeyUsageResults(props: {
     if (result.error === 'alreadyFull') {
       setRefillFeedback({
         type: 'error',
-        text: t('Quota is already full (¥1).'),
+        text: t('Quota is already full ({{amount}}).', {
+          amount: fallbackAmount,
+        }),
       })
       props.onUsageUpdated?.()
       return
     }
     if (result.error === 'cooldown') {
-      const dateText = result.nextRefillAt
-        ? formatDateTime(result.nextRefillAt, locale)
-        : '—'
+      const days =
+        result.refillIntervalDays ??
+        usage.trial_refill?.refill_interval_days ??
+        7
       setRefillFeedback({
         type: 'error',
-        text: t(
-          'Free refill is available once per week. Next refill available on {{date}}.',
-          { date: dateText }
-        ),
+        text: result.nextRefillAt
+          ? formatCooldownHint(days, result.nextRefillAt, locale, t)
+          : t('Free refill is currently in cooldown.'),
       })
       props.onUsageUpdated?.()
       return
@@ -195,7 +240,7 @@ export function KeyUsageResults(props: {
     if (result.error === 'notEligible') {
       setRefillFeedback({
         type: 'error',
-        text: t('This API Key is not eligible for free weekly refills.'),
+        text: t('This API Key is not eligible for free refills.'),
       })
       return
     }

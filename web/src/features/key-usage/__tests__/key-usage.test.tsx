@@ -169,7 +169,9 @@ test('opens results in a separate tab and sends the key only when creating the s
     screen.queryByText('Query results open in a new tab.')
   ).not.toBeInTheDocument()
   expect(await screen.findByText('Example model')).toBeVisible()
-  expect(await screen.findByText('3 of 10 participants')).toBeVisible()
+  expect(
+    screen.queryByRole('region', { name: 'OpenCode' })
+  ).not.toBeInTheDocument()
   expect(JSON.stringify(localStorage)).not.toContain(fakeKey)
   expect(JSON.stringify(sessionStorage)).not.toContain(fakeKey)
   expect(screen.queryByText('Remaining quota')).not.toBeInTheDocument()
@@ -426,7 +428,7 @@ test('claims a free trial API key via POST, stores it, and navigates directly to
     )
   ).toBeVisible()
   expect(
-    screen.getByText(/Free refill is available once per week\./)
+    screen.getByText(/Free refill is available once every 7 days\./)
   ).toBeVisible()
   expect(screen.getByRole('button', { name: 'Free refill' })).toBeDisabled()
 })
@@ -541,6 +543,91 @@ test('supports free weekly refill on Direct trial key usage page', async () => {
   )
   expect(await screen.findByText('Quota refilled to ¥1.')).toBeVisible()
   await waitFor(() => expect(refillBtn).toBeDisabled())
+})
+
+test('displays configured trial refill amount and custom reset days', async () => {
+  let refilled = false
+  const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === `${pathPrefix}/refill` && init?.method === 'POST') {
+      refilled = true
+      return Response.json({
+        success: true,
+        data: {
+          remain_quota: 2500000,
+          expired_time: 1900000000,
+          next_refill_at: Math.floor(Date.now() / 1000) + 3 * 24 * 3600,
+          amount_cny: 5,
+          refill_interval_days: 3,
+        },
+      })
+    }
+    if (path === `${pathPrefix}/totals`) {
+      return Response.json({
+        code: true,
+        data: {
+          ...usage.data,
+          total_available: refilled ? 2500000 : 100000,
+          trial_refill: {
+            eligible: true,
+            can_refill: !refilled,
+            already_full: refilled,
+            next_refill_at: refilled
+              ? Math.floor(Date.now() / 1000) + 3 * 24 * 3600
+              : 0,
+            target_quota: 2500000,
+            amount_cny: 5,
+            refill_interval_days: 3,
+          },
+        },
+      })
+    }
+    return Response.json({ success: true, data: [] })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const user = userEvent.setup()
+  renderPage(`/key-usage/${lookupId}`)
+
+  expect(
+    await screen.findByText('Reset quota to ¥5 for free (once every 3 days)')
+  ).toBeVisible()
+
+  await user.click(screen.getByRole('button', { name: 'Free refill' }))
+  expect(await screen.findByText('Quota refilled to ¥5.')).toBeVisible()
+  expect(
+    screen.getByText(/Free refill is available once every 3 days\./)
+  ).toBeVisible()
+})
+
+test('uses singular day wording when reset days is configured to 1', async () => {
+  const fetchMock = vi.fn(async (path: string) => {
+    if (path === `${pathPrefix}/totals`) {
+      return Response.json({
+        code: true,
+        data: {
+          ...usage.data,
+          total_available: 100000,
+          trial_refill: {
+            eligible: true,
+            can_refill: false,
+            already_full: false,
+            next_refill_at: Math.floor(Date.now() / 1000) + 24 * 3600,
+            target_quota: 700000,
+            amount_cny: 2,
+            refill_interval_days: 1,
+          },
+        },
+      })
+    }
+    return Response.json({ success: true, data: [] })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  renderPage(`/key-usage/${lookupId}`)
+
+  expect(
+    await screen.findByText(/Free refill is available once every 1 day\./)
+  ).toBeVisible()
 })
 
 test('shows distinct error messages for trial already claimed, IP cooldown, and daily limit', async () => {
@@ -765,7 +852,7 @@ test('shows call count, tokens, total spent, and performance status in model usa
   expect(within(gptPerf).getByText('—t/s')).toBeVisible()
 })
 
-test('shows featured Modern Translator card with download link and Chrome/Edge installation guide modal', async () => {
+test('shows expanded Modern Translator v1.1 card with official store links, preview tabs, and offline install guide', async () => {
   vi.stubGlobal(
     'fetch',
     vi.fn(async () => Response.json({ success: true, data: [] }))
@@ -785,31 +872,81 @@ test('shows featured Modern Translator card with download link and Chrome/Edge i
     name: 'Featured recommendation',
   })
   expect(within(region).getByText('Modern Translator')).toBeVisible()
+  expect(within(region).getByText('v1.1.1')).toBeVisible()
   expect(
-    within(region).getByText(
-      /selection & full-page translator extension with bilingual view/
-    )
+    within(region).getByText('Clean bilingual layout · Learn from videos')
   ).toBeVisible()
+  expect(within(region).getByText('Free & Open Source')).toBeVisible()
+  expect(within(region).getByText('No Ads · No Login')).toBeVisible()
+  expect(within(region).getByText('Local-Only')).toBeVisible()
 
-  const downloadLink = within(region).getByRole('link', {
-    name: 'Download extension (.zip)',
+  const chromeLink = within(region).getByRole('link', {
+    name: /Chrome Web Store/,
   })
-  expect(downloadLink).toHaveAttribute(
+  expect(chromeLink).toHaveAttribute(
     'href',
-    '/downloads/modern-translator-v1.0.0.zip'
+    'https://chromewebstore.google.com/detail/modern-translator/hnhnngghplcfebgajkhgbkjggomgnphc'
   )
-  expect(downloadLink).toHaveAttribute(
-    'download',
-    'modern-translator-v1.0.0.zip'
+
+  const edgeLink = within(region).getByRole('link', {
+    name: /Edge Add-ons/,
+  })
+  expect(edgeLink).toHaveAttribute(
+    'href',
+    'https://microsoftedge.microsoft.com/addons/detail/modern-translator/gdjlgbaifgjpafbjbaeibedmgheldmff'
   )
+
+  const firefoxLink = within(region).getByRole('link', {
+    name: /Firefox Add-ons/,
+  })
+  expect(firefoxLink).toHaveAttribute(
+    'href',
+    'https://addons.mozilla.org/en-US/firefox/addon/%E6%97%A0%E7%99%BB%E7%BF%BB%E8%AF%91/'
+  )
+  expect(within(region).queryByText('Under review')).not.toBeInTheDocument()
+
+  const bilingualTab = within(region).getByRole('tab', {
+    name: 'Bilingual layout',
+  })
+  await user.click(bilingualTab)
+  expect(bilingualTab).toHaveAttribute('aria-selected', 'true')
 
   await user.click(
-    within(region).getByRole('button', { name: 'Installation guide' })
+    within(region).getByRole('button', { name: 'View full-size preview' })
+  )
+  const previewDialog = await screen.findByRole('dialog', {
+    name: 'Layout-safe engine',
+  })
+  expect(previewDialog).toBeVisible()
+  await user.click(
+    within(previewDialog).getAllByRole('button', { name: 'Close' })[0]
+  )
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  )
+
+  expect(
+    within(region).queryByRole('button', { name: 'Installation guide' })
+  ).not.toBeInTheDocument()
+
+  await user.click(
+    within(region).getByRole('button', { name: 'Offline package (.zip)' })
   )
 
   const dialog = await screen.findByRole('dialog', {
     name: 'Install Modern Translator',
   })
+  const chromeDownloadLink = within(dialog).getByRole('link', {
+    name: 'Download modern-translator-v1.1.1.zip',
+  })
+  expect(chromeDownloadLink).toHaveAttribute(
+    'href',
+    '/downloads/modern-translator-v1.1.1.zip'
+  )
+  expect(chromeDownloadLink).toHaveAttribute(
+    'download',
+    'modern-translator-v1.1.1.zip'
+  )
   expect(within(dialog).getByText('chrome://extensions/')).toBeVisible()
 
   await user.click(
@@ -821,6 +958,13 @@ test('shows featured Modern Translator card with download link and Chrome/Edge i
 
   await user.click(within(dialog).getByRole('tab', { name: 'Microsoft Edge' }))
   expect(await within(dialog).findByText('edge://extensions/')).toBeVisible()
+  const edgeDownloadLink = within(dialog).getByRole('link', {
+    name: 'Download modern-translator-v1.1.1.zip',
+  })
+  expect(edgeDownloadLink).toHaveAttribute(
+    'href',
+    '/downloads/modern-translator-v1.1.1.zip'
+  )
 
   await user.click(
     within(dialog).getByRole('button', { name: 'Copy Edge extensions URL' })
@@ -829,8 +973,97 @@ test('shows featured Modern Translator card with download link and Chrome/Edge i
     expect(writeText).toHaveBeenCalledWith('edge://extensions/')
   )
 
+  await user.click(within(dialog).getByRole('tab', { name: 'Firefox' }))
+  expect(
+    await within(dialog).findByText('about:debugging#/runtime/this-firefox')
+  ).toBeVisible()
+  const firefoxDownloadLink = within(dialog).getByRole('link', {
+    name: 'Download modern-translator-firefox-v1.1.1.zip',
+  })
+  expect(firefoxDownloadLink).toHaveAttribute(
+    'href',
+    '/downloads/modern-translator-firefox-v1.1.1.zip'
+  )
+  expect(firefoxDownloadLink).toHaveAttribute(
+    'download',
+    'modern-translator-firefox-v1.1.1.zip'
+  )
+
+  await user.click(
+    within(dialog).getByRole('button', { name: 'Copy Firefox debugging URL' })
+  )
+  await waitFor(() =>
+    expect(writeText).toHaveBeenCalledWith(
+      'about:debugging#/runtime/this-firefox'
+    )
+  )
+
   await user.click(within(dialog).getAllByRole('button', { name: 'Close' })[0])
   await waitFor(() =>
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  )
+})
+
+test('dynamically updates Modern Translator version and download links from /api/shared/extension/latest', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.startsWith('/api/shared/extension/latest')) {
+        return Response.json({
+          success: true,
+          data: {
+            version: '1.2.3',
+            filename: 'modern-translator-v1.2.3.zip',
+            download_url: '/downloads/modern-translator-v1.2.3.zip',
+            firefox: {
+              version: '1.2.3',
+              filename: 'modern-translator-firefox-v1.2.3.zip',
+              download_url: '/downloads/modern-translator-firefox-v1.2.3.zip',
+            },
+          },
+        })
+      }
+      return Response.json({ success: true, data: [] })
+    })
+  )
+
+  const user = userEvent.setup()
+  renderPage()
+
+  const region = await screen.findByRole('region', {
+    name: 'Featured recommendation',
+  })
+  expect(await within(region).findByText('v1.2.3')).toBeVisible()
+
+  await user.click(
+    within(region).getByRole('button', { name: 'Offline package (.zip)' })
+  )
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Install Modern Translator',
+  })
+  const chromeDownloadLink = within(dialog).getByRole('link', {
+    name: 'Download modern-translator-v1.2.3.zip',
+  })
+  expect(chromeDownloadLink).toHaveAttribute(
+    'href',
+    '/downloads/modern-translator-v1.2.3.zip'
+  )
+  expect(chromeDownloadLink).toHaveAttribute(
+    'download',
+    'modern-translator-v1.2.3.zip'
+  )
+
+  await user.click(within(dialog).getByRole('tab', { name: 'Firefox' }))
+  const firefoxDownloadLink = await within(dialog).findByRole('link', {
+    name: 'Download modern-translator-firefox-v1.2.3.zip',
+  })
+  expect(firefoxDownloadLink).toHaveAttribute(
+    'href',
+    '/downloads/modern-translator-firefox-v1.2.3.zip'
+  )
+  expect(firefoxDownloadLink).toHaveAttribute(
+    'download',
+    'modern-translator-firefox-v1.2.3.zip'
   )
 })
